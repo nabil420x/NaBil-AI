@@ -1,0 +1,6 @@
+{
+  "name": "DualLens",
+  "description": "Send a single prompt to Gemini and OpenAI in parallel, compare both original answers side by side, and read a concise Final Summary in Bangla or English.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

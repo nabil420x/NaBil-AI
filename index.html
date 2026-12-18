@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NaBil-AI</title>
+    <meta
+      name="description"
+      content="NaBil-AI is a fast, clean personal AI assistant supporting English, Bangla, and Banglish."
+    />
+    <meta property="og:title" content="NaBil-AI" />
+    <meta
+      property="og:description"
+      content="NaBil-AI is a fast, clean personal AI assistant supporting English, Bangla, and Banglish."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+      <aside id="sidebar" class="sidebar" aria-label="Chat history">
+        <div class="sidebar-top">
+          <button type="button" id="brandHomeBtn" class="sidebar-brand" aria-label="NaBil-AI home">
+            <span class="brand-mark" aria-hidden="true">N</span>
+            <span class="brand-name">NaBil-AI</span>
+          </button>
+          <button
+            type="button"
+            id="closeSidebarBtn"
+            class="icon-btn mobile-only"
+            aria-label="Close sidebar"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <button type="button" id="newChatBtn" class="new-chat-btn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span data-i18n="newChat">New chat</span>
+        </button>
+
+        <div class="sidebar-section-header">
+          <span class="sidebar-label" data-i18n="recentChats">Recent chats</span>
+          <button type="button" id="clearAllBtn" class="clear-link" data-i18n="clearAll" hidden>
+            Clear
+          </button>
+        </div>
+
+        <nav id="threadList" class="thread-list" aria-label="Recent conversations">
+          <p class="sidebar-empty" data-i18n="noChatsYet">Your conversations will appear here.</p>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="lang-switch" role="group" aria-label="Language selection">
+            <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">
+              English
+            </button>
+            <button type="button" class="lang-btn" data-lang="bn" aria-pressed="false">
+              বাংলা
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main-pane">
+        <header class="chat-header">
+          <div class="chat-header-left">
+            <button
+              type="button"
+              id="openSidebarBtn"
+              class="icon-btn"
+              aria-label="Toggle sidebar"
+              aria-expanded="true"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+            <span id="headerTitle" class="header-title" data-i18n="headerNewChat">NaBil-AI</span>
+          </div>
+
+          <div class="chat-header-right">
+            <div class="export-wrap">
+              <button
+                type="button"
+                id="exportBtn"
+                class="header-action-btn export-trigger"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="exportMenu"
+                disabled
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span id="exportBtnText" data-i18n="exportBtn">Export</span>
+              </button>
+
+              <div id="exportMenu" class="export-menu" role="menu" aria-label="Export conversation" hidden>
+                <button type="button" id="exportMarkdownBtn" class="export-menu-item" role="menuitem">
+                  <span class="export-item-title" data-i18n="exportMarkdown">Download Markdown (.md)</span>
+                  <span class="export-item-sub" data-i18n="exportMarkdownSub">Keeps headings, lists &amp; code</span>
+                </button>
+                <button type="button" id="exportTextBtn" class="export-menu-item" role="menuitem">
+                  <span class="export-item-title" data-i18n="exportText">Download Text (.txt)</span>
+                  <span class="export-item-sub" data-i18n="exportTextSub">Clean plain-text transcript</span>
+                </button>
+              </div>
+            </div>
+
+            <button type="button" id="headerNewChatBtn" class="header-action-btn" data-i18n="newChat">
+              New chat
+            </button>
+          </div>
+        </header>
+
+        <main id="chatScroll" class="chat-scroll">
+          <section id="welcomeView" class="welcome-view" aria-labelledby="welcomeHeading">
+            <div class="welcome-mark" aria-hidden="true">N</div>
+            <h1 id="welcomeHeading" class="welcome-title" data-i18n="welcomeTitle">
+              What can I help with?
+            </h1>
+            <p class="welcome-subtitle" data-i18n="welcomeSubtitle">
+              Ask NaBil-AI in English, বাংলা, or Banglish.
+            </p>
+
+            <div class="starter-grid">
+              <button type="button" class="starter-card" data-starter="0">
+                <span class="starter-title" data-i18n="starter1Title">Explain a concept</span>
+                <span class="starter-desc" data-i18n="starter1Desc">REST vs GraphQL in plain words</span>
+              </button>
+              <button type="button" class="starter-card" data-starter="1">
+                <span class="starter-title" data-i18n="starter2Title">Plan my day</span>
+                <span class="starter-desc" data-i18n="starter2Desc">Build a realistic 3-step focus routine</span>
+              </button>
+              <button type="button" class="starter-card" data-starter="2">
+                <span class="starter-title" data-i18n="starter3Title">Write or polish</span>
+                <span class="starter-desc" data-i18n="starter3Desc">Draft a crisp two-sentence bio</span>
+              </button>
+              <button type="button" class="starter-card" data-starter="3">
+                <span class="starter-title" data-i18n="starter4Title">Ask in Bangla</span>
+                <span class="starter-desc" data-i18n="starter4Desc">Chat naturally in Bangla or Banglish</span>
+              </button>
+            </div>
+          </section>
+
+          <section id="messageList" class="message-list" aria-live="polite" hidden></section>
+        </main>
+
+        <footer class="composer-dock">
+          <form id="chatForm" class="composer-box" novalidate>
+            <label for="chatInput" class="sr-only" data-i18n="inputLabel">Message NaBil-AI</label>
+            <textarea
+              id="chatInput"
+              class="chat-input"
+              rows="1"
+              maxlength="12000"
+              data-i18n-placeholder="inputPlaceholder"
+              placeholder="Message NaBil-AI..."
+              required
+            ></textarea>
+            <button
+              type="submit"
+              id="sendBtn"
+              class="send-btn"
+              aria-label="Send message"
+              disabled
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 19V5" />
+                <path d="M5 12l7-7 7 7" />
+              </svg>
+            </button>
+          </form>
+          <p class="composer-hint" data-i18n="composerHint">
+            Enter to send · Shift+Enter for new line
+          </p>
+        </footer>
+      </div>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

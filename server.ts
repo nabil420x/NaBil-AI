@@ -28,15 +28,55 @@ const RATE_LIMIT_MAX_REQUESTS = 20;
 
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
 
-function readConfig(): EngineConfig {
-  const primaryModel = (process.env.GEMINI_MODEL ?? '').trim() || DEFAULT_PRIMARY_MODEL;
-  const secondaryModel = (process.env.OPENAI_MODEL ?? '').trim() || DEFAULT_SECONDARY_MODEL;
+function cleanEnvValue(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
+const warnedInvalidModels = new Set<string>();
+
+function warnInvalidModelOnce(envName: string, cleaned: string, fallback: string): void {
+  const key = `${envName}:${cleaned}`;
+  if (warnedInvalidModels.has(key)) return;
+  warnedInvalidModels.add(key);
+  console.warn(
+    `[NaBil-AI] Warning: Ignoring invalid ${envName} "${cleaned}". Using default "${fallback}".`
+  );
+}
+
+function resolvePrimaryModel(raw: string | undefined): string {
+  const cleaned = cleanEnvValue(raw);
+  if (!cleaned) return DEFAULT_PRIMARY_MODEL;
+  if (/^(?:models\/)?gemini-[a-z0-9._-]+$/i.test(cleaned)) {
+    return cleaned.replace(/^models\//i, '');
+  }
+  warnInvalidModelOnce('GEMINI_MODEL', cleaned, DEFAULT_PRIMARY_MODEL);
+  return DEFAULT_PRIMARY_MODEL;
+}
+
+function resolveSecondaryModel(raw: string | undefined): string {
+  const cleaned = cleanEnvValue(raw);
+  if (!cleaned) return DEFAULT_SECONDARY_MODEL;
+  if (/^(?:gpt-|o[1-9]|chatgpt-)[a-z0-9._-]*$/i.test(cleaned)) {
+    return cleaned;
+  }
+  warnInvalidModelOnce('OPENAI_MODEL', cleaned, DEFAULT_SECONDARY_MODEL);
+  return DEFAULT_SECONDARY_MODEL;
+}
+
+function readConfig(): EngineConfig {
   return {
-    primaryKey: (process.env.GEMINI_API_KEY ?? '').trim(),
-    primaryModel,
-    secondaryKey: (process.env.OPENAI_API_KEY ?? '').trim(),
-    secondaryModel,
+    primaryKey: cleanEnvValue(process.env.GEMINI_API_KEY),
+    primaryModel: resolvePrimaryModel(process.env.GEMINI_MODEL),
+    secondaryKey: cleanEnvValue(process.env.OPENAI_API_KEY),
+    secondaryModel: resolveSecondaryModel(process.env.OPENAI_MODEL),
   };
 }
 
@@ -166,9 +206,53 @@ function friendlyErrorMessage(language: SupportedLanguage, code: 'RATE_LIMIT' | 
   return 'NaBil-AI could not generate an answer right now. Please try again shortly.';
 }
 
+function extractPrimaryText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const direct = (interaction as { output_text?: unknown }).output_text;
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim();
+  }
+  const steps = (interaction as { steps?: unknown }).steps;
+  if (!Array.isArray(steps)) return '';
+
+  const parts: string[] = [];
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    const stepType = (step as { type?: unknown }).type;
+    if (stepType !== 'model_output') continue;
+    const content = (step as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        (block as { type?: unknown }).type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string'
+      ) {
+        parts.push((block as { text: string }).text);
+      }
+    }
+  }
+  return parts.join('').trim();
+}
+
+function formatErrorForLog(reason: unknown, secret: string): string {
+  const redact = (value: string): string =>
+    secret ? value.split(secret).join('[REDACTED]') : value;
+
+  if (reason instanceof Error) {
+    const meta = reason as Error & { status?: unknown; code?: unknown };
+    const statusPart = meta.status !== undefined ? ` status=${String(meta.status)}` : '';
+    const codePart = meta.code !== undefined ? ` code=${String(meta.code)}` : '';
+    const namePart = reason.name && reason.name !== 'Error' ? ` name=${reason.name}` : '';
+    return `${namePart}${statusPart}${codePart} message=${redact(reason.message)}`.trim();
+  }
+  return redact(String(reason));
+}
+
 async function callPrimary(prompt: string, config: EngineConfig, systemInstruction: string): Promise<string> {
   if (!config.primaryKey) {
-    throw new Error('UNAVAILABLE');
+    throw new Error('MISSING_PRIMARY_KEY');
   }
 
   const ai = getPrimaryClient(config.primaryKey);
@@ -190,9 +274,9 @@ async function callPrimary(prompt: string, config: EngineConfig, systemInstructi
   }
 
   const interaction = await withTimeout(ai.interactions.create(payload), REQUEST_TIMEOUT_MS);
-  const text = (interaction.output_text ?? '').trim();
+  const text = extractPrimaryText(interaction);
   if (!text) {
-    throw new Error('UNAVAILABLE');
+    throw new Error('EMPTY_PRIMARY_OUTPUT');
   }
   return text;
 }
@@ -479,6 +563,15 @@ app.post('/api/ask', applyRateLimit, async (req: Request, res: Response) => {
   const primaryText = primarySettled.status === 'fulfilled' ? primarySettled.value : null;
   const secondaryText = secondarySettled.status === 'fulfilled' ? secondarySettled.value : null;
 
+  if (primarySettled.status === 'rejected') {
+    const safe = formatErrorForLog(primarySettled.reason, config.primaryKey);
+    console.error(`[NaBil-AI] Primary engine failed (model=${config.primaryModel}): ${safe}`);
+  }
+  if (secondarySettled.status === 'rejected' && config.secondaryKey) {
+    const safe = formatErrorForLog(secondarySettled.reason, config.secondaryKey);
+    console.error(`[NaBil-AI] Secondary engine failed (model=${config.secondaryModel}): ${safe}`);
+  }
+
   if (!primaryText && !secondaryText) {
     const reasons = [
       primarySettled.status === 'rejected' ? primarySettled.reason : null,
@@ -507,6 +600,14 @@ app.post('/api/ask', applyRateLimit, async (req: Request, res: Response) => {
     error: null,
     durationMs: Date.now() - startedAt,
     wordCount: countWords(answer),
+  });
+});
+
+app.get('/api/health', (_req: Request, res: Response) => {
+  const cfg = readConfig();
+  res.json({
+    status: 'ok',
+    ready: Boolean(cfg.primaryKey || cfg.secondaryKey),
   });
 });
 
@@ -548,5 +649,13 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 app.listen(PORT, '0.0.0.0', () => {
+  const startupConfig = readConfig();
   console.log(`NaBil-AI server listening on http://localhost:${PORT}`);
+  if (!startupConfig.primaryKey && !startupConfig.secondaryKey) {
+    console.warn('[NaBil-AI] Warning: No API keys detected in environment. Set GEMINI_API_KEY (and/or OPENAI_API_KEY) in your host Environment settings.');
+  } else {
+    console.log(
+      `[NaBil-AI] Engine config: primary=${startupConfig.primaryKey ? 'configured' : 'missing'} (${startupConfig.primaryModel}), secondary=${startupConfig.secondaryKey ? 'configured' : 'missing'} (${startupConfig.secondaryModel})`
+    );
+  }
 });

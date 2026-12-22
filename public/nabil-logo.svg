@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <radialGradient id="nb-bg" cx="28%" cy="18%" r="90%">
+      <stop offset="0%" stop-color="#22133d" />
+      <stop offset="52%" stop-color="#100a24" />
+      <stop offset="100%" stop-color="#070512" />
+    </radialGradient>
+    <linearGradient id="nb-rim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f472b6" stop-opacity="0.72" />
+      <stop offset="48%" stop-color="#8b5cf6" stop-opacity="0.5" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.58" />
+    </linearGradient>
+    <linearGradient id="nb-ribbon-a" x1="8" y1="48" x2="36" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="35%" stop-color="#3b82f6" />
+      <stop offset="72%" stop-color="#a855f7" />
+      <stop offset="100%" stop-color="#ff66c4" />
+    </linearGradient>
+    <linearGradient id="nb-ribbon-b" x1="22" y1="16" x2="54" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff5fb6" />
+      <stop offset="32%" stop-color="#9333ea" />
+      <stop offset="72%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="nb-ribbon-gloss" x1="12" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58" />
+      <stop offset="50%" stop-color="#e9d5ff" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#67e8f9" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="nb-stem-i" x1="48" y1="22" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="55%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#1d4ed8" />
+    </linearGradient>
+    <radialGradient id="nb-orb" cx="35%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="48%" stop-color="#fb923c" />
+      <stop offset="100%" stop-color="#ea580c" />
+    </radialGradient>
+    <filter id="nb-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#nb-bg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="url(#nb-rim)" stroke-width="1.5" />
+
+  <!-- Subtle flowing shadow depth -->
+  <path
+    d="M12.5 46.5 L21.2 21.8 C22.8 17.5 27.6 17.3 29.5 21.4 L37.2 38.4 C38.7 41.6 42.6 41.4 43.9 38.2 L47.2 29.5"
+    stroke="#04020b"
+    stroke-opacity="0.55"
+    stroke-width="8.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    transform="translate(0 2.2)"
+  />
+
+  <!-- Main sweeping magenta-violet-blue ribbon forming A + wave -->
+  <path
+    d="M12.5 46.5 L21.4 21.2 C22.9 17 27.8 16.8 29.7 20.9 L37.6 38.6 C39 41.8 42.9 41.6 44.3 38.3 L47.6 29.8"
+    stroke="url(#nb-ribbon-b)"
+    stroke-width="7.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Left ascending cyan-to-pink ribbon leg for 3D overlap -->
+  <path
+    d="M12.5 46.5 L21.4 21.2 C22.5 18.1 25.4 17.2 27.6 18.6"
+    stroke="url(#nb-ribbon-a)"
+    stroke-width="7.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Inner curved crossbar loop echo -->
+  <path
+    d="M18.6 38.8 C24.2 36.2 28.4 38.4 32.8 45.2"
+    stroke="url(#nb-ribbon-a)"
+    stroke-width="4.4"
+    stroke-linecap="round"
+    opacity="0.9"
+  />
+
+  <!-- Electric blue-cyan i-stem on right -->
+  <path
+    d="M50.5 29.4 L48.8 46.4"
+    stroke="url(#nb-stem-i)"
+    stroke-width="6.4"
+    stroke-linecap="round"
+  />
+
+  <!-- Crisp 3D specular highlight along crest -->
+  <path
+    d="M14.2 42.8 L21.8 21.6 C23 18.4 26.8 18.2 28.4 21.4 L36.2 38.6"
+    stroke="url(#nb-ribbon-gloss)"
+    stroke-width="1.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Glowing sunset orange sphere over i-stem -->
+  <circle cx="50.6" cy="17.8" r="5.2" fill="url(#nb-orb)" filter="url(#nb-glow)" />
+  <circle cx="49" cy="16.1" r="1.5" fill="#fff7d6" fill-opacity="0.72" />
+</svg>

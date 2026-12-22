@@ -71,11 +71,27 @@ function resolveSecondaryModel(raw: string | undefined): string {
   return DEFAULT_SECONDARY_MODEL;
 }
 
+function resolveSecondaryKey(raw: string | undefined): string {
+  const cleaned = cleanEnvValue(raw);
+  if (!cleaned) return '';
+  if (/^sk-[A-Za-z0-9_-]{16,}$/.test(cleaned)) {
+    return cleaned;
+  }
+  const key = 'OPENAI_API_KEY:invalid';
+  if (!warnedInvalidModels.has(key)) {
+    warnedInvalidModels.add(key);
+    console.warn(
+      '[NaBil-AI] Warning: Ignoring invalid OPENAI_API_KEY format. Secondary engine disabled until a valid key is set.'
+    );
+  }
+  return '';
+}
+
 function readConfig(): EngineConfig {
   return {
     primaryKey: cleanEnvValue(process.env.GEMINI_API_KEY),
     primaryModel: resolvePrimaryModel(process.env.GEMINI_MODEL),
-    secondaryKey: cleanEnvValue(process.env.OPENAI_API_KEY),
+    secondaryKey: resolveSecondaryKey(process.env.OPENAI_API_KEY),
     secondaryModel: resolveSecondaryModel(process.env.OPENAI_MODEL),
   };
 }
@@ -160,6 +176,19 @@ function resolveReplyLanguage(prompt: string, uiLanguage: SupportedLanguage): Su
   return looksLikeBanglaOrBanglish(prompt) ? 'bn' : 'en';
 }
 
+function currentDateContext(): string {
+  const now = new Date();
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(now);
+  const year = now.getUTCFullYear();
+  return `Today's real current date is ${formatted} (UTC), and the current year is ${year}. Always treat ${year} as the current year when answering date, year, or time-relative questions. Never say the current year is 2024.`;
+}
+
 function brandInstruction(replyLanguage: SupportedLanguage): string {
   const languageRules =
     replyLanguage === 'bn'
@@ -174,6 +203,7 @@ function brandInstruction(replyLanguage: SupportedLanguage): string {
 
   return [
     'You are NaBil-AI, a helpful, accurate, concise personal AI assistant.',
+    currentDateContext(),
     languageRules,
     'Never mention or reveal any third-party AI company, model name, or underlying provider.',
     'If the user asks who you are or who made you, introduce yourself strictly as NaBil-AI.',
@@ -187,10 +217,16 @@ function sanitizeOutputBranding(text: string): string {
     .trim();
 }
 
-function friendlyErrorMessage(language: SupportedLanguage, code: 'RATE_LIMIT' | 'TIMEOUT' | 'UNAVAILABLE'): string {
+function friendlyErrorMessage(
+  language: SupportedLanguage,
+  code: 'RATE_LIMIT' | 'TIMEOUT' | 'UNAVAILABLE',
+  useWebSearch = false
+): string {
   if (language === 'bn') {
     if (code === 'RATE_LIMIT') {
-      return 'এই মুহূর্তে অনেক অনুরোধ চলছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।';
+      return useWebSearch
+        ? 'লাইভ ওয়েব সার্চের সীমা শেষ হয়েছে। সাধারণ উত্তর পেতে ওয়েব বন্ধ করে আবার চেষ্টা করুন, অথবা কিছুক্ষণ পর চেষ্টা করুন।'
+        : 'এই মুহূর্তে অনেক অনুরোধ চলছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।';
     }
     if (code === 'TIMEOUT') {
       return 'উত্তর তৈরি করতে বেশি সময় লাগছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
@@ -198,7 +234,9 @@ function friendlyErrorMessage(language: SupportedLanguage, code: 'RATE_LIMIT' | 
     return 'NaBil-AI এখন উত্তর তৈরি করতে পারেনি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।';
   }
   if (code === 'RATE_LIMIT') {
-    return 'NaBil-AI is receiving too many requests right now. Please try again in a moment.';
+    return useWebSearch
+      ? 'Live web search has reached its current limit. Turn off Web to continue with a standard reply, or try again later.'
+      : 'NaBil-AI is receiving too many requests right now. Please try again in a moment.';
   }
   if (code === 'TIMEOUT') {
     return 'Generating an answer took too long. Please try again.';
@@ -250,7 +288,300 @@ function formatErrorForLog(reason: unknown, secret: string): string {
   return redact(String(reason));
 }
 
-async function callPrimary(prompt: string, config: EngineConfig, systemInstruction: string): Promise<string> {
+interface GroundingSource {
+  url: string;
+  title: string;
+}
+
+interface PrimaryResult {
+  text: string;
+  sources: GroundingSource[];
+}
+
+function sanitizeCitationUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function fallbackTitleFromUrl(safeUrl: string): string {
+  try {
+    return new URL(safeUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return safeUrl;
+  }
+}
+
+function extractGroundingSources(interaction: unknown): GroundingSource[] {
+  if (!interaction || typeof interaction !== 'object') return [];
+  const steps = (interaction as { steps?: unknown }).steps;
+  if (!Array.isArray(steps)) return [];
+
+  const byUrl = new Map<string, GroundingSource>();
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    if ((step as { type?: unknown }).type !== 'model_output') continue;
+    const content = (step as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+      if ((block as { type?: unknown }).type !== 'text') continue;
+      const annotations = (block as { annotations?: unknown }).annotations;
+      if (!Array.isArray(annotations)) continue;
+
+      for (const ann of annotations) {
+        if (!ann || typeof ann !== 'object') continue;
+        if ((ann as { type?: unknown }).type !== 'url_citation') continue;
+        const rawUrl = (ann as { url?: unknown }).url;
+        if (typeof rawUrl !== 'string' || !rawUrl.trim()) continue;
+        const safeUrl = sanitizeCitationUrl(rawUrl);
+        if (!safeUrl || byUrl.has(safeUrl)) continue;
+
+        const rawTitle = (ann as { title?: unknown }).title;
+        const title =
+          typeof rawTitle === 'string' && rawTitle.trim()
+            ? rawTitle.trim().slice(0, 140)
+            : fallbackTitleFromUrl(safeUrl);
+        byUrl.set(safeUrl, { url: safeUrl, title });
+        if (byUrl.size >= 8) {
+          return Array.from(byUrl.values());
+        }
+      }
+    }
+  }
+  return Array.from(byUrl.values());
+}
+
+type AttachmentKind = 'image' | 'pdf' | 'text';
+
+interface ValidatedAttachment {
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: AttachmentKind;
+  base64Data: string;
+  textContent?: string;
+}
+
+type MultimodalContentBlock =
+  | { type: 'image'; mime_type: string; data: string }
+  | { type: 'document'; mime_type: string; data: string }
+  | { type: 'text'; text: string };
+
+const MAX_ATTACHMENTS = 3;
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_CHARS = 60_000;
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const TEXT_EXTENSIONS = new Set([
+  '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.xml', '.yaml', '.yml',
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.java', '.c', '.cpp',
+  '.h', '.cs', '.go', '.rs', '.php', '.rb', '.swift', '.kt', '.sql', '.sh',
+  '.html', '.htm', '.css', '.scss', '.env', '.log', '.ini', '.toml',
+]);
+
+function normalizeMimeType(rawMime: string, fileName: string): { kind: AttachmentKind; mimeType: string } | null {
+  const mime = rawMime.trim().toLowerCase();
+  if (ALLOWED_IMAGE_MIMES.has(mime)) {
+    return { kind: 'image', mimeType: mime };
+  }
+  if (mime === 'application/pdf') {
+    return { kind: 'pdf', mimeType: 'application/pdf' };
+  }
+  if (mime === 'image/jpg') {
+    return { kind: 'image', mimeType: 'image/jpeg' };
+  }
+  const dotIdx = fileName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : '';
+  if (
+    mime.startsWith('text/') ||
+    mime === 'application/json' ||
+    mime === 'application/xml' ||
+    mime === 'application/javascript' ||
+    mime === 'application/x-javascript' ||
+    mime === 'application/typescript' ||
+    TEXT_EXTENSIONS.has(ext)
+  ) {
+    return { kind: 'text', mimeType: mime || 'text/plain' };
+  }
+  if (ext === '.pdf') {
+    return { kind: 'pdf', mimeType: 'application/pdf' };
+  }
+  if (ext === '.png') return { kind: 'image', mimeType: 'image/png' };
+  if (ext === '.jpg' || ext === '.jpeg') return { kind: 'image', mimeType: 'image/jpeg' };
+  if (ext === '.webp') return { kind: 'image', mimeType: 'image/webp' };
+  if (ext === '.gif') return { kind: 'image', mimeType: 'image/gif' };
+  return null;
+}
+
+function sanitizeAttachments(
+  rawAttachments: unknown,
+  language: SupportedLanguage
+): { ok: true; attachments: ValidatedAttachment[] } | { ok: false; error: string } {
+  if (rawAttachments === undefined || rawAttachments === null) {
+    return { ok: true, attachments: [] };
+  }
+  if (!Array.isArray(rawAttachments)) {
+    return {
+      ok: false,
+      error: language === 'bn' ? 'অবৈধ ফাইল ডেটা।' : 'Invalid attachment payload.',
+    };
+  }
+  if (rawAttachments.length > MAX_ATTACHMENTS) {
+    return {
+      ok: false,
+      error:
+        language === 'bn'
+          ? `একটি বার্তায় সর্বোচ্চ ${MAX_ATTACHMENTS}টি ফাইল যুক্ত করা যাবে।`
+          : `You can attach up to ${MAX_ATTACHMENTS} files per message.`,
+    };
+  }
+
+  const cleaned: ValidatedAttachment[] = [];
+  let totalBytes = 0;
+
+  for (const item of rawAttachments) {
+    if (!item || typeof item !== 'object') {
+      return {
+        ok: false,
+        error: language === 'bn' ? 'অবৈধ ফাইল ডেটা।' : 'Invalid attachment item.',
+      };
+    }
+    const rawName = (item as { name?: unknown }).name;
+    const rawMime = (item as { mimeType?: unknown }).mimeType;
+    const rawData = (item as { data?: unknown }).data;
+
+    if (typeof rawName !== 'string' || typeof rawData !== 'string') {
+      return {
+        ok: false,
+        error: language === 'bn' ? 'অবৈধ ফাইল ফরম্যাট।' : 'Invalid attachment format.',
+      };
+    }
+
+    const safeName = rawName.replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'file';
+    const normalized = normalizeMimeType(typeof rawMime === 'string' ? rawMime : '', safeName);
+    if (!normalized) {
+      return {
+        ok: false,
+        error:
+          language === 'bn'
+            ? `"${safeName}" ফাইল ধরনটি সমর্থিত নয়। ছবি, PDF বা টেক্সট/কোড ফাইল দিন।`
+            : `"${safeName}" is not a supported file type. Please attach an image, PDF, or text/code file.`,
+      };
+    }
+
+    const strippedData = rawData.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!strippedData || !/^[A-Za-z0-9+/=]+$/.test(strippedData)) {
+      return {
+        ok: false,
+        error:
+          language === 'bn'
+            ? `"${safeName}" ফাইলটি পড়া যায়নি।`
+            : `Could not read "${safeName}".`,
+      };
+    }
+
+    const decoded = Buffer.from(strippedData, 'base64');
+    if (decoded.byteLength === 0) {
+      return {
+        ok: false,
+        error:
+          language === 'bn'
+            ? `"${safeName}" ফাইলটি খালি।`
+            : `"${safeName}" is empty.`,
+      };
+    }
+    if (decoded.byteLength > MAX_ATTACHMENT_BYTES) {
+      return {
+        ok: false,
+        error:
+          language === 'bn'
+            ? `"${safeName}" ফাইলটি খুব বড় (সর্বোচ্চ ৪ MB)।`
+            : `"${safeName}" exceeds the 4 MB per-file limit.`,
+      };
+    }
+
+    totalBytes += decoded.byteLength;
+    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      return {
+        ok: false,
+        error:
+          language === 'bn'
+            ? 'একটি বার্তার মোট ফাইল সাইজ সর্বোচ্চ ৮ MB হতে পারবে।'
+            : 'Total attachments exceed the 8 MB limit per message.',
+      };
+    }
+
+    let textContent: string | undefined;
+    if (normalized.kind === 'text') {
+      const fullText = decoded.toString('utf8');
+      textContent =
+        fullText.length > MAX_TEXT_ATTACHMENT_CHARS
+          ? `${fullText.slice(0, MAX_TEXT_ATTACHMENT_CHARS)}\n\n[Truncated due to length]`
+          : fullText;
+    }
+
+    cleaned.push({
+      name: safeName,
+      mimeType: normalized.mimeType,
+      size: decoded.byteLength,
+      kind: normalized.kind,
+      base64Data: normalized.kind === 'text' ? '' : strippedData,
+      textContent,
+    });
+  }
+
+  return { ok: true, attachments: cleaned };
+}
+
+function buildPrimaryInput(prompt: string, attachments: ValidatedAttachment[]): string | MultimodalContentBlock[] {
+  if (attachments.length === 0) {
+    return prompt;
+  }
+
+  const blocks: MultimodalContentBlock[] = [];
+  for (const att of attachments) {
+    if (att.kind === 'image') {
+      blocks.push({
+        type: 'image',
+        mime_type: att.mimeType,
+        data: att.base64Data,
+      });
+    } else if (att.kind === 'pdf') {
+      blocks.push({
+        type: 'document',
+        mime_type: 'application/pdf',
+        data: att.base64Data,
+      });
+    } else {
+      blocks.push({
+        type: 'text',
+        text: `Attached file: "${att.name}"\n---\n${att.textContent ?? ''}\n---`,
+      });
+    }
+  }
+  blocks.push({
+    type: 'text',
+    text: prompt,
+  });
+  return blocks;
+}
+
+async function callPrimary(
+  prompt: string,
+  config: EngineConfig,
+  systemInstruction: string,
+  useWebSearch = false,
+  attachments: ValidatedAttachment[] = []
+): Promise<PrimaryResult> {
   if (!config.primaryKey) {
     throw new Error('MISSING_PRIMARY_KEY');
   }
@@ -258,16 +589,21 @@ async function callPrimary(prompt: string, config: EngineConfig, systemInstructi
   const ai = getPrimaryClient(config.primaryKey);
   const payload: {
     model: string;
-    input: string;
+    input: string | MultimodalContentBlock[];
     system_instruction: string;
     store: boolean;
+    tools?: Array<{ type: 'google_search' }>;
     generation_config?: { thinking_level?: 'low' };
   } = {
     model: config.primaryModel,
-    input: prompt,
+    input: buildPrimaryInput(prompt, attachments),
     system_instruction: systemInstruction,
     store: false,
   };
+
+  if (useWebSearch) {
+    payload.tools = [{ type: 'google_search' }];
+  }
 
   if (config.primaryModel.startsWith('gemini-4-')) {
     payload.generation_config = { thinking_level: 'low' };
@@ -278,7 +614,8 @@ async function callPrimary(prompt: string, config: EngineConfig, systemInstructi
   if (!text) {
     throw new Error('EMPTY_PRIMARY_OUTPUT');
   }
-  return text;
+  const sources = useWebSearch ? extractGroundingSources(interaction) : [];
+  return { text, sources };
 }
 
 function extractSecondaryText(payload: unknown): string {
@@ -342,7 +679,9 @@ async function callSecondary(prompt: string, config: EngineConfig, systemInstruc
       if (response.status === 429) {
         throw new Error('RATE_LIMIT');
       }
-      throw new Error('UNAVAILABLE');
+      const err = new Error(`UPSTREAM_HTTP_${response.status}`) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
     }
 
     const text = extractSecondaryText(data);
@@ -374,6 +713,7 @@ async function synthesizeUnifiedAnswer(
         : 'Write one clear, accurate, direct final answer matching the user language: if the user wrote in Bangla or Banglish (Romanized Bangla), reply strictly in natural Bangla (বাংলা script); otherwise reply in English.';
     const synthInstruction = [
       'You are NaBil-AI, a single unified personal AI assistant.',
+      currentDateContext(),
       languageRule,
       'Combine the strongest verified details from both internal drafts below.',
       'Do NOT mention drafts, sources, comparison, agreements, differences, or any third-party AI brand or model names.',
@@ -392,8 +732,8 @@ async function synthesizeUnifiedAnswer(
     ].join('\n');
 
     try {
-      const merged = await callPrimary(synthInput, config, synthInstruction);
-      if (merged) return sanitizeOutputBranding(merged);
+      const merged = await callPrimary(synthInput, config, synthInstruction, false);
+      if (merged.text) return sanitizeOutputBranding(merged.text);
     } catch {
       // Fall back to the strongest available single draft silently.
     }
@@ -404,8 +744,16 @@ async function synthesizeUnifiedAnswer(
 
 function classifyError(reasons: unknown[]): 'RATE_LIMIT' | 'TIMEOUT' | 'UNAVAILABLE' {
   for (const r of reasons) {
+    if (r && typeof r === 'object' && 'status' in r && (r as { status?: unknown }).status === 429) {
+      return 'RATE_LIMIT';
+    }
     const msg = (r instanceof Error ? r.message : String(r)).toLowerCase();
-    if (msg.includes('rate_limit') || msg.includes('resource_exhausted') || msg.includes('429')) {
+    if (
+      msg.includes('rate_limit') ||
+      msg.includes('resource_exhausted') ||
+      msg.includes('quota') ||
+      msg.includes('429')
+    ) {
       return 'RATE_LIMIT';
     }
     if (msg.includes('timeout') || msg.includes('timed out') || msg.includes('abort')) {
@@ -459,7 +807,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.use(express.json({ limit: '100kb' }));
+app.use(express.json({ limit: '12mb' }));
 
 interface ChatTurn {
   role: 'user' | 'assistant';
@@ -512,32 +860,52 @@ app.post('/api/ask', applyRateLimit, async (req: Request, res: Response) => {
     body && typeof body === 'object' && 'history' in body
       ? (body as { history?: unknown }).history
       : undefined;
+  const rawWebSearch =
+    body && typeof body === 'object' && 'useWebSearch' in body
+      ? (body as { useWebSearch?: unknown }).useWebSearch
+      : undefined;
+  const rawAttachments =
+    body && typeof body === 'object' && 'attachments' in body
+      ? (body as { attachments?: unknown }).attachments
+      : undefined;
 
   const language: SupportedLanguage = rawLanguage === 'bn' ? 'bn' : 'en';
+  const useWebSearch = rawWebSearch === true;
 
-  if (typeof rawPrompt !== 'string') {
+  if (rawPrompt !== undefined && typeof rawPrompt !== 'string') {
     res.status(400).json({
       ok: false,
       error:
         language === 'bn'
-          ? 'অনুগ্রহ করে একটি প্রশ্ন লিখুন।'
-          : 'Please enter a message before sending.',
+          ? 'অনুগ্রহ করে একটি প্রশ্ন লিখুন অথবা ফাইল যুক্ত করুন।'
+          : 'Please enter a message or attach a file before sending.',
     });
     return;
   }
 
-  const prompt = rawPrompt.trim();
-  if (!prompt) {
+  const attachmentResult = sanitizeAttachments(rawAttachments, language);
+  if (!attachmentResult.ok) {
+    res.status(400).json({
+      ok: false,
+      error: attachmentResult.error,
+    });
+    return;
+  }
+  const attachments = attachmentResult.attachments;
+  const hasAttachments = attachments.length > 0;
+
+  const userPrompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+  if (!userPrompt && !hasAttachments) {
     res.status(400).json({
       ok: false,
       error:
         language === 'bn'
-          ? 'অনুগ্রহ করে একটি প্রশ্ন লিখুন।'
-          : 'Please enter a message before sending.',
+          ? 'অনুগ্রহ করে একটি প্রশ্ন লিখুন অথবা ফাইল যুক্ত করুন।'
+          : 'Please enter a message or attach a file before sending.',
     });
     return;
   }
-  if (prompt.length > MAX_PROMPT_LENGTH) {
+  if (userPrompt.length > MAX_PROMPT_LENGTH) {
     res.status(400).json({
       ok: false,
       error:
@@ -548,42 +916,60 @@ app.post('/api/ask', applyRateLimit, async (req: Request, res: Response) => {
     return;
   }
 
+  const prompt =
+    userPrompt ||
+    (language === 'bn'
+      ? 'সংযুক্ত ফাইলটি বিশ্লেষণ করে সহজভাবে সারসংক্ষেপ ও মূল বিষয়গুলো বুঝিয়ে বলো।'
+      : 'Please analyze and clearly explain the attached file(s).');
+
   const config = readConfig();
-  const replyLanguage = resolveReplyLanguage(prompt, language);
+  const replyLanguage = resolveReplyLanguage(userPrompt || prompt, language);
   const systemInstruction = brandInstruction(replyLanguage);
   const history = sanitizeHistory(rawHistory);
   const modelPrompt = buildContextualPrompt(prompt, history);
   const startedAt = Date.now();
+  const allowSecondary = !useWebSearch && !hasAttachments && Boolean(config.secondaryKey);
 
   const [primarySettled, secondarySettled] = await Promise.allSettled([
-    callPrimary(modelPrompt, config, systemInstruction),
-    callSecondary(modelPrompt, config, systemInstruction),
+    callPrimary(modelPrompt, config, systemInstruction, useWebSearch, attachments),
+    allowSecondary
+      ? callSecondary(modelPrompt, config, systemInstruction)
+      : Promise.reject(new Error('DISABLED')),
   ]);
 
-  const primaryText = primarySettled.status === 'fulfilled' ? primarySettled.value : null;
+  const primaryResult = primarySettled.status === 'fulfilled' ? primarySettled.value : null;
+  const primaryText = primaryResult ? primaryResult.text : null;
+  const groundedSources = primaryResult ? primaryResult.sources : [];
   const secondaryText = secondarySettled.status === 'fulfilled' ? secondarySettled.value : null;
 
-  if (primarySettled.status === 'rejected') {
+  const bothFailed = !primaryText && !secondaryText;
+  if (primarySettled.status === 'rejected' && config.primaryKey) {
     const safe = formatErrorForLog(primarySettled.reason, config.primaryKey);
-    console.error(`[NaBil-AI] Primary engine failed (model=${config.primaryModel}): ${safe}`);
+    const logFn = bothFailed ? console.error : console.warn;
+    logFn(
+      `[NaBil-AI] Primary engine failed (model=${config.primaryModel}, web=${useWebSearch}, files=${attachments.length}): ${safe}`
+    );
   }
-  if (secondarySettled.status === 'rejected' && config.secondaryKey) {
+  if (allowSecondary && secondarySettled.status === 'rejected' && config.secondaryKey) {
     const safe = formatErrorForLog(secondarySettled.reason, config.secondaryKey);
-    console.error(`[NaBil-AI] Secondary engine failed (model=${config.secondaryModel}): ${safe}`);
+    const logFn = bothFailed ? console.error : console.warn;
+    logFn(`[NaBil-AI] Secondary engine failed (model=${config.secondaryModel}): ${safe}`);
   }
 
   if (!primaryText && !secondaryText) {
     const reasons = [
       primarySettled.status === 'rejected' ? primarySettled.reason : null,
-      secondarySettled.status === 'rejected' ? secondarySettled.reason : null,
+      allowSecondary && secondarySettled.status === 'rejected' ? secondarySettled.reason : null,
     ].filter(Boolean);
     const code = classifyError(reasons);
     res.status(code === 'RATE_LIMIT' ? 429 : 502).json({
       ok: false,
-      prompt,
+      prompt: userPrompt,
       language: replyLanguage,
       answer: null,
-      error: friendlyErrorMessage(replyLanguage, code),
+      sources: [],
+      usedWebSearch: useWebSearch,
+      error: friendlyErrorMessage(replyLanguage, code, useWebSearch),
       durationMs: Date.now() - startedAt,
       wordCount: 0,
     });
@@ -594,9 +980,17 @@ app.post('/api/ask', applyRateLimit, async (req: Request, res: Response) => {
 
   res.json({
     ok: true,
-    prompt,
+    prompt: userPrompt,
     language: replyLanguage,
     answer,
+    sources: groundedSources,
+    usedWebSearch: useWebSearch && Boolean(primaryText),
+    attachments: attachments.map(({ name, mimeType, size, kind }) => ({
+      name,
+      mimeType,
+      size,
+      kind,
+    })),
     error: null,
     durationMs: Date.now() - startedAt,
     wordCount: countWords(answer),
@@ -636,14 +1030,19 @@ app.get('*', (_req: Request, res: Response) => {
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  if (
-    err &&
-    typeof err === 'object' &&
-    'type' in err &&
-    (err as { type?: string }).type === 'entity.parse.failed'
-  ) {
-    res.status(400).json({ ok: false, error: 'Invalid request payload.' });
-    return;
+  if (err && typeof err === 'object' && 'type' in err) {
+    const errType = (err as { type?: string }).type;
+    if (errType === 'entity.too.large') {
+      res.status(413).json({
+        ok: false,
+        error: 'Attachments are too large. Keep each file under 4 MB and total under 8 MB.',
+      });
+      return;
+    }
+    if (errType === 'entity.parse.failed') {
+      res.status(400).json({ ok: false, error: 'Invalid request payload.' });
+      return;
+    }
   }
   res.status(500).json({ ok: false, error: 'Something went wrong. Please try again.' });
 });
